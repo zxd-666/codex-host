@@ -1198,6 +1198,14 @@ export class ChSessions {
             archivedSessionIds: this.workspaces.archivedSessionIds(),
           };
         const id = this.id(sessionId);
+        // A draft identity that resolves to itself names no Host thread: drafts live
+        // only in this process's memory, and a Host restart drops them. Forwarding
+        // the draft namespace to the Host would ask Codex to parse a non-UUID id.
+        if (id === sessionId && sessionId.startsWith("draft-"))
+          throw new RpcError(
+            "session/not-found",
+            "This draft was lost with its Host process; start the conversation again.",
+          );
         await Promise.all([this.tree.refresh(), this.refreshPins()]);
         const { thread, harnessId } = await this.readThread(id);
         this.rows.set(thread.id, thread);

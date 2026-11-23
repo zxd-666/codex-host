@@ -295,6 +295,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.replaceMain(target, navigation, "reveal");
       return;
     }
+    // A draft identity missing from the list is a draft dropped by a Host
+    // restart, not a thread to resolve: re-materialize it before revealing.
+    if (target.startsWith("draft-")) {
+      void this.recreateDraft(target, navigation, () => this.openSession(target));
+      return;
+    }
     void this.resolveSession(
       target,
       navigation,
@@ -351,6 +357,43 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (this.sessions.list.getSnapshot().byId[sessionId] === undefined)
         throw new Error(`Session not found: ${sessionId}`);
       resolved();
+      clear();
+    } catch (error: unknown) {
+      if (signal.aborted || this.openingLoad !== load) return;
+      this.retryOpen = retry;
+      this.opening.set({ state: "error", sessionId, message: creationFailureMessage(error) });
+    }
+  }
+
+  /**
+   * Re-materialize a draft identity the Host dropped with its process: drafts
+   * are placeholders in Host memory, so the fix is a create with the retained
+   * id, never a summary read that would forward the draft namespace upstream.
+   */
+  private async recreateDraft(
+    sessionId: SessionId,
+    signal: AbortSignal,
+    retry: () => void,
+  ): Promise<void> {
+    if (signal.aborted) return;
+    this.openingLoad?.stop();
+    this.retryOpen = undefined;
+    const load = { stop: (): void => signal.removeEventListener("abort", clear) };
+    const clear = (): void => {
+      load.stop();
+      if (this.openingLoad !== load) return;
+      this.openingLoad = undefined;
+      this.opening.set({ state: "idle" });
+      this.retryOpen = undefined;
+    };
+    signal.addEventListener("abort", clear, { once: true });
+    this.openingLoad = load;
+    this.opening.set({ state: "loading", sessionId });
+    try {
+      if (signal.aborted || this.openingLoad !== load) return;
+      const created = await this.sessions.create({ sessionId });
+      if (signal.aborted || this.openingLoad !== load) return;
+      this.replaceMain(created, signal, "reveal");
       clear();
     } catch (error: unknown) {
       if (signal.aborted || this.openingLoad !== load) return;
