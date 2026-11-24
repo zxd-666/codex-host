@@ -1,51 +1,37 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { installationVersion } from "@codexhost/harness-discovery";
+import {
+  environmentValue,
+  installationVersion,
+  isExecutableFile,
+  resolveHarnessExecutable,
+  targetPath,
+  VERSION_MANAGER_ROOTS,
+  withNodeRuntimeOnPath,
+  type HarnessDiscoverySpec,
+} from "@codexhost/harness-discovery";
 
-function environmentValue(environment: NodeJS.ProcessEnv, name: string): string | undefined {
-  return Object.entries(environment).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
-}
-
-function executableCandidates(command: string, environment: NodeJS.ProcessEnv): string[] {
-  const targetPath = process.platform === "win32" ? path.win32 : path.posix;
-  if (targetPath.isAbsolute(command) || command.includes("/") || command.includes("\\")) {
-    return [command];
-  }
-  const extensions =
-    process.platform === "win32" && targetPath.extname(command) === ""
-      ? (environmentValue(environment, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
-          .split(";")
-          .map((extension) => extension.trim())
-          .filter(Boolean)
-      : [""];
-  return (environmentValue(environment, "PATH") ?? "")
-    .split(targetPath.delimiter)
-    .map((directory) => directory.trim().replace(/^"|"$/gu, ""))
-    .filter(Boolean)
-    .flatMap((directory) =>
-      extensions.map((extension) => targetPath.join(directory, command + extension)),
-    );
-}
+const deepSeekDiscovery = {
+  id: "deepseek-harness",
+  command: "dsh",
+  installRoots: {
+    windows: ["${APPDATA}/npm", VERSION_MANAGER_ROOTS],
+    posix: [
+      "~/.local/bin",
+      "~/.npm-global/bin",
+      VERSION_MANAGER_ROOTS,
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+    ],
+  },
+} satisfies HarnessDiscoverySpec;
 
 export interface DeepSeekCommandInvocation {
   command: string;
   arguments: string[];
   kind: "configured" | "dsh" | "npx";
-}
-
-function resolveExecutable(command: string, environment: NodeJS.ProcessEnv): string | null {
-  const accessMode = process.platform === "win32" ? constants.F_OK : constants.X_OK;
-  for (const candidate of executableCandidates(command, environment)) {
-    try {
-      accessSync(candidate, accessMode);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      // Continue through the configured PATH.
-    }
-  }
-  return null;
 }
 
 export function deepSeekNpxVersionFile(environment: NodeJS.ProcessEnv): string {
@@ -69,13 +55,22 @@ export function resolveDeepSeekCommand(
   configured: string | undefined,
   environment: NodeJS.ProcessEnv,
 ): DeepSeekCommandInvocation | null {
-  if (configured) {
-    const command = resolveExecutable(configured, environment);
-    return command ? { command, arguments: [], kind: "configured" } : null;
+  const resolution = resolveHarnessExecutable(deepSeekDiscovery, {
+    environment,
+    ...(configured ? { command: configured } : {}),
+  });
+  if (resolution) {
+    return {
+      command: resolution.executable,
+      arguments: [],
+      kind: configured ? "configured" : "dsh",
+    };
   }
-  const dsh = resolveExecutable("dsh", environment);
-  if (dsh) return { command: dsh, arguments: [], kind: "dsh" };
-  const npx = resolveExecutable(process.platform === "win32" ? "npx.cmd" : "npx", environment);
+  if (configured) return null;
+  const npx = resolveHarnessExecutable(
+    { id: deepSeekDiscovery.id, command: process.platform === "win32" ? "npx.cmd" : "npx" },
+    { environment },
+  )?.executable;
   return npx
     ? {
         command: npx,
@@ -83,6 +78,31 @@ export function resolveDeepSeekCommand(
         kind: "npx",
       }
     : null;
+}
+
+export function deepSeekCommandEnvironment(
+  command: string,
+  environment: NodeJS.ProcessEnv,
+  platform = process.platform,
+): NodeJS.ProcessEnv {
+  const paths = targetPath(platform);
+  const node = platform === "win32" ? "node.exe" : "node";
+  const directory = paths.dirname(command);
+  let linkedNode: string | undefined;
+  if (platform !== "win32" && paths.isAbsolute(command)) {
+    try {
+      // An alias in a user bin directory can point to a different Node installation.
+      const target = paths.resolve(directory, readlinkSync(command));
+      linkedNode = paths.join(paths.dirname(target), node);
+    } catch {
+      // Regular executables have no symlink target.
+    }
+  }
+  const runtime = [linkedNode, paths.join(directory, node)].find(
+    (candidate) =>
+      candidate && paths.isAbsolute(candidate) && isExecutableFile(candidate, platform),
+  );
+  return withNodeRuntimeOnPath(environment, runtime ?? process.execPath, platform);
 }
 
 export function deepSeekProcessInvocation(

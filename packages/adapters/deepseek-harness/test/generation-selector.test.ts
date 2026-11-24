@@ -5,6 +5,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
+import { withNodeRuntimeOnPath } from "@codexhost/harness-discovery";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -290,7 +291,7 @@ describe("DeepSeek executable generation probe", () => {
       command: { command, arguments: [], kind: "configured" },
     });
     expect(probeDependencies.spawn).toHaveBeenCalledWith(command, ["--version"], {
-      env: environment,
+      env: withNodeRuntimeOnPath(environment),
       detached: process.platform !== "win32",
       stdio: "pipe",
       windowsHide: true,

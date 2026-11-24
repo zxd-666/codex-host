@@ -7,7 +7,11 @@ import { StringDecoder } from "node:string_decoder";
 
 import WebSocket from "ws";
 
-import { deepSeekProcessInvocation, killDeepSeekProcessTree } from "../executable.js";
+import {
+  deepSeekCommandEnvironment,
+  deepSeekProcessInvocation,
+  killDeepSeekProcessTree,
+} from "../executable.js";
 
 import {
   MODERN_REMOTE_MUX_PATH,
@@ -837,16 +841,21 @@ export class ModernRemoteConnection {
       "--port",
       "0",
     ];
+    const launchEnvironment = deepSeekCommandEnvironment(
+      this.#options.command,
+      this.#environment,
+      this.#dependencies.platform,
+    );
     const invocation = deepSeekProcessInvocation(
       this.#options.command,
       rawArguments,
-      this.#environment,
+      launchEnvironment,
       this.#dependencies.platform,
     );
     let child: ChildProcess;
     try {
       child = this.#dependencies.spawn(invocation.command, invocation.arguments, {
-        env: this.#environment,
+        env: launchEnvironment,
         stdio: "pipe",
         windowsHide: true,
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,

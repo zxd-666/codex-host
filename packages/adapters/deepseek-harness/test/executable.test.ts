@@ -1,20 +1,22 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
-import { accessSync, constants, statSync, type Stats } from "node:fs";
+import path from "node:path";
+import { accessSync, constants, readlinkSync, statSync, type Stats } from "node:fs";
 import type * as filesystem from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  deepSeekCommandEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
   resolveDeepSeekCommand,
   resolveWindowsTaskkillPath,
 } from "../src/executable.js";
 
-vi.mock("node:fs", async (importOriginal) => ({
-  ...(await importOriginal<typeof filesystem>()),
-  accessSync: vi.fn(),
-  statSync: vi.fn(),
-}));
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof filesystem>();
+  const overrides = { accessSync: vi.fn(), readlinkSync: vi.fn(), statSync: vi.fn() };
+  return { ...original, ...overrides, default: { ...original.default, ...overrides } };
+});
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
@@ -26,6 +28,9 @@ function platform(value: NodeJS.Platform): void {
 
 beforeEach(() => {
   entries.clear();
+  vi.mocked(readlinkSync).mockImplementation(() => {
+    throw new Error("EINVAL");
+  });
   vi.mocked(accessSync).mockImplementation((file) => {
     if (!entries.has(String(file))) throw new Error("ENOENT");
   });
@@ -96,6 +101,33 @@ describe("DeepSeek executable helpers", () => {
       kind: "dsh",
     });
     expect(accessSync).toHaveBeenCalledWith("/bin/dsh", constants.X_OK);
+  });
+
+  it("finds a GUI-invisible user installation and uses the Node runtime it links to", () => {
+    platform("darwin");
+    const environment = { HOME: "/user", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+    const userCommand = "/user/.local/bin/dsh";
+    entries.set(userCommand, "file");
+    entries.set("/user/node24/bin/node", "file");
+    entries.set("/user/.local/bin/node", "file");
+    vi.mocked(readlinkSync).mockImplementation((file) => {
+      if (file === userCommand) return "/user/node24/bin/dsh";
+      throw new Error("EINVAL");
+    });
+
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: userCommand,
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(resolveDeepSeekCommand("/missing/dsh", environment)).toBeNull();
+    expect(deepSeekCommandEnvironment(userCommand, environment)).toEqual({
+      ...environment,
+      PATH: `${environment.PATH}:/user/node24/bin`,
+    });
+    expect(deepSeekCommandEnvironment("/usr/bin/dsh", environment).PATH).toBe(
+      `${environment.PATH}:${path.dirname(process.execPath)}`,
+    );
   });
 
   it("uses local offline npx only when dsh is absent", () => {

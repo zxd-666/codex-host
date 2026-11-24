@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { filterAmbientNodeWarnings, sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 
 import {
+  deepSeekCommandEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
   resolveDeepSeekCommand,
@@ -539,15 +540,16 @@ export async function probeDeepSeekExecutableGeneration(
   if (!command) {
     throw probeError("notInstalled", "No local DeepSeek Harness executable was found");
   }
+  const launchEnvironment = deepSeekCommandEnvironment(command.command, environment);
   const invocation = deepSeekProcessInvocation(
     command.command,
     [...command.arguments, "--version"],
-    environment,
+    launchEnvironment,
   );
   let child: ChildProcess;
   try {
     child = dependencies.spawn(invocation.command, invocation.arguments, {
-      env: environment,
+      env: launchEnvironment,
       detached: process.platform !== "win32",
       stdio: "pipe",
       windowsHide: true,
