@@ -96,6 +96,7 @@ import {
   KIMI_DEFAULT_COMMANDS,
 } from "./slash-commands.js";
 import { projectKimiPlanApprovalRequest } from "./plan-approval.js";
+import { KimiAutonomousTurnObserver } from "./autonomous-turns.js";
 
 const kimiHarnessId: HarnessId = harnessIdSchema.parse("kimi-code");
 const defaultNativeTurnFlushTimeoutMs = 6_000;
@@ -118,7 +119,7 @@ export const kimiSessionCapabilities: HarnessSessionCapabilities = {
     readTranscript: false,
   },
   autonomousTurns: {
-    observe: false,
+    observe: true,
   },
 };
 
@@ -179,6 +180,7 @@ export class KimiSession implements HarnessSession {
   #activeInteractions = new Map<HostInteractionId, ActiveInteraction>();
   #availableCommands: AvailableCommand[] = [...KIMI_DEFAULT_COMMANDS];
   #onCommandsUpdate: ((catalog: HarnessCommandCatalog) => void) | undefined;
+  #autonomousTurns: KimiAutonomousTurnObserver;
 
   constructor(options: KimiSessionOptions) {
     this.#transport = options.transport;
@@ -200,6 +202,18 @@ export class KimiSession implements HarnessSession {
         }));
     this.#onCommandsUpdate = options.onCommandsUpdate;
     this.outputs = this.#channel.outputs;
+    this.#autonomousTurns = new KimiAutonomousTurnObserver({
+      sessionId: options.sessionId,
+      ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
+      ...(options.kimiCodeHome ? { kimiCodeHome: options.kimiCodeHome } : {}),
+      publish: (snapshot) => {
+        if (!this.#closed && !this.#faulted)
+          this.#channel.emit({
+            kind: "event",
+            event: { type: "turn.autonomous.completed", snapshot },
+          });
+      },
+    });
     this.#transport.setSessionEventHandler((event) => this.#handleSessionEvent(event));
   }
 
@@ -275,6 +289,7 @@ export class KimiSession implements HarnessSession {
       return err("sessionBusy", "Cannot read snapshot while a turn is active");
     }
     try {
+      await this.#autonomousTurns.ready;
       const snapshot = await this.#readNativeSnapshot();
       const commands = await readKimiCommandHistory(this.#sessionId, {
         ...(this.#homeDirectory ? { homeDirectory: this.#homeDirectory } : {}),
@@ -346,6 +361,7 @@ export class KimiSession implements HarnessSession {
     if (this.#closed) return;
     this.#closed = true;
     this.#transport.setSessionEventHandler(null);
+    await this.#autonomousTurns.close();
 
     this.#closeActiveInteractions("cancelled");
 
@@ -373,6 +389,7 @@ export class KimiSession implements HarnessSession {
   }
 
   async #finishTransportFault(error: KimiTransportError): Promise<void> {
+    await this.#autonomousTurns.close();
     await this.#transport.close().catch(() => undefined);
     await this.#activeTurnPromise?.catch(() => undefined);
     this.#channel.emit({
@@ -488,6 +505,7 @@ export class KimiSession implements HarnessSession {
   }
 
   async #runTurnBody(command: TurnStartCommand): Promise<HarnessOutput> {
+    await this.#autonomousTurns.ready;
     const turnId = command.turnId;
     const startedAtMs = Date.now();
     this.#channel.emit({ kind: "event", event: { type: "turn.started", turnId } });
