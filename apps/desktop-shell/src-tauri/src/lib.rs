@@ -1,3 +1,4 @@
+mod context_menu;
 mod launcher;
 mod navigation;
 mod readiness;
@@ -447,7 +448,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_minimize,
             window_toggle_maximize,
             window_close,
-            window_chrome_state
+            window_chrome_state,
+            context_menu::show_page_menu
         ])
         .on_window_event(|window, event| {
             if window.label() == MAIN {
@@ -483,7 +485,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
-            builder
+            let window = builder
                 .on_navigation(move |url| match navigation_for(&navigation_app, url) {
                     Navigation::Embedded | Navigation::Web => true,
                     Navigation::Browser => {
@@ -508,6 +510,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            context_menu::install(&window)?;
             tray::install(&app_handle, &locale)?;
             let ready = ShellReady::publish(&launcher.data_dir)?;
             app.manage(ready);

@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=Info.plist");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "choose_surface",
@@ -12,6 +13,7 @@ fn main() {
             "window_toggle_maximize",
             "window_close",
             "window_chrome_state",
+            "show_page_menu",
         ]),
     ))
     .expect("build Tauri desktop shell");

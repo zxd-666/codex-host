@@ -56,7 +56,7 @@ pub(crate) fn open_browser(url: &Url) {
 pub(crate) fn initialization_script() -> String {
     let is_windows = cfg!(target_os = "windows");
     let is_macos = cfg!(target_os = "macos");
-    format!(
+    let mut script = format!(
         r##"
 window.__CODEXHOST_DESKTOP_SHELL__ = true;
 (() => {{
@@ -309,7 +309,11 @@ window.__CODEXHOST_DESKTOP_SHELL__ = true;
   }}
 }})();
 "##,
-    )
+    );
+    if is_macos {
+        script.push_str(include_str!("context-menu.js"));
+    }
+    script
 }
 
 #[cfg(test)]
