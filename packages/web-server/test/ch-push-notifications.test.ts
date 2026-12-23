@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import webpush from "web-push";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ClientInteraction } from "@codexhost/shared-contracts";
 import { ChPushNotifications } from "../src/ch-push-notifications.ts";
-import type { PushMessage } from "../src/push.ts";
+import { PushNotifier, type PushMessage } from "../src/push.ts";
+import { DataDir } from "../src/store.ts";
+import { RpcRegistry } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 
 function fixture() {
@@ -14,6 +20,7 @@ function fixture() {
   const messages: PushMessage[] = [];
   const push = {
     subscriptionCount: 1,
+    hasMutedChildSessions: false,
     async notify(message: PushMessage) {
       messages.push(message);
       return 1;
@@ -179,3 +186,75 @@ for (const action of ["disconnect", "epoch", "close"])
     assert.equal(f.messages.length, 0);
     if (action === "close") assert.equal(f.host.listeners.size, 0);
   });
+
+it("mutes delegated and native children only on opted-in devices across subscription refresh", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-child-push-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const subscribe = async (push: PushNotifier, device: string, options = {}) => {
+    const rpc = new RpcRegistry();
+    push.register(rpc);
+    const subscription = {
+      endpoint: "https://push.test/" + device,
+      keys: { p256dh: "p", auth: "a" },
+    };
+    const result = await rpc.dispatch("codexhost/pushSubscribe", {
+      args: { subscription, ...options },
+    });
+    assert.equal(result.ok, true);
+  };
+  const initial = new PushNotifier(data);
+  await subscribe(initial, "all");
+  await subscribe(initial, "quiet", { muteChildSessions: true });
+  await subscribe(initial, "quiet");
+  await subscribe(initial, "renewed", { previousEndpoint: "https://push.test/quiet" });
+  const push = new PushNotifier(data);
+  const host = new FakeChChannel();
+  const parent = host.add("parent", "/workspace");
+  const child = host.add("child", "/workspace");
+  const native = host.add("native", "/workspace");
+  native.parentThreadId = child.id;
+  const spawned = host.add("spawned", "/workspace");
+  Object.assign(spawned, { modelProvider: "openai", threadSource: "subAgentThreadSpawn" });
+  host.pending = [
+    {
+      threadId: child.id,
+      requestId: 1,
+      kind: "approval",
+      interaction: { type: "approval", title: "Allow?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  const notifications = new ChPushNotifications(
+    {
+      ...host.realtime,
+      request: async <T>() => ({ parents: { [child.id]: parent.id } }) as T,
+    },
+    push,
+  );
+  t.after(() => notifications.close());
+  const deliveries: string[] = [];
+  t.mock.method(
+    webpush,
+    "sendNotification",
+    async ({ endpoint }: { endpoint: string }, payload: string) => {
+      const message = JSON.parse(payload) as PushMessage;
+      deliveries.push([endpoint.split("/").pop(), message.sessionId, message.kind].join(":"));
+    },
+  );
+  for (const row of [parent, child, native, spawned]) host.changed(row.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(deliveries.sort(), [
+    "all:child:approval",
+    "all:child:turn",
+    "all:native:turn",
+    "all:parent:turn",
+    "all:spawned:turn",
+    "renewed:parent:turn",
+  ]);
+  await subscribe(push, "renewed", { muteChildSessions: false });
+  native.turns.push({ id: "again", status: "failed", items: [] });
+  host.changed(native.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(deliveries.slice(-2).sort(), ["all:native:error", "renewed:native:error"]);
+});

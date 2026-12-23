@@ -1,6 +1,7 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { PushMessage, PushNotifier } from "./push.ts";
+import { ChThreadTree } from "./ch-thread-tree.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 
 const INTERACTION_METHODS = new Set([
@@ -25,7 +26,10 @@ export class ChPushNotifications {
 
   constructor(
     private readonly host: NonNullable<ChHostClient["realtime"]>,
-    private readonly push: Pick<PushNotifier, "subscriptionCount" | "notify">,
+    private readonly push: Pick<
+      PushNotifier,
+      "subscriptionCount" | "hasMutedChildSessions" | "notify"
+    >,
   ) {
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
@@ -107,6 +111,24 @@ export class ChPushNotifications {
           body: pending.kind === "approval" ? "待授权" : "待回答",
         },
       });
+    let childSession =
+      Boolean(snapshot.thread.parentThreadId) ||
+      snapshot.thread.threadSource === "subAgentThreadSpawn";
+    if (
+      !childSession &&
+      this.push.hasMutedChildSessions &&
+      messages.some(({ key }) => !this.delivered.has(key))
+    ) {
+      // Delegation parents are separate from native Subagent metadata. The sidebar may be closed.
+      const tree = new ChThreadTree(this.host);
+      try {
+        await tree.refresh();
+        childSession = tree.parent(event.threadId) !== null;
+      } catch (error) {
+        // Do not lose approvals for unrelated top-level sessions if the tree is unavailable.
+        console.error("[push] Could not read thread tree", error);
+      }
+    }
     for (const { key, message } of messages) {
       if (!this.current(generation)) return;
       if (this.delivered.has(key)) continue;
@@ -115,12 +137,15 @@ export class ChPushNotifications {
         const oldest = this.delivered.values().next().value;
         if (oldest !== undefined) this.delivered.delete(oldest);
       }
-      await this.push.notify({
-        ...message,
-        tag: event.threadId,
-        sessionId: event.threadId,
-        url: `./?session=${encodeURIComponent(event.threadId)}`,
-      });
+      await this.push.notify(
+        {
+          ...message,
+          tag: event.threadId,
+          sessionId: event.threadId,
+          url: `./?session=${encodeURIComponent(event.threadId)}`,
+        },
+        childSession,
+      );
     }
   }
 

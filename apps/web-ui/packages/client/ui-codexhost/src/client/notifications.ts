@@ -1,7 +1,8 @@
 /** Browser half of Web Push: service worker registration and push subscription. */
 import { pushApi } from "./api.ts";
 
-export type NotificationState = "unsupported" | "needs-install" | "denied" | "off" | "on";
+export type NotificationState =
+  "unsupported" | "needs-install" | "denied" | "off" | { status: "on"; muteChildSessions: boolean };
 
 function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (value.length % 4)) % 4);
@@ -37,28 +38,35 @@ export async function notificationState(): Promise<NotificationState> {
   if (Notification.permission === "denied") return "denied";
   const existing = await navigator.serviceWorker.getRegistration("./");
   const subscription = await existing?.pushManager.getSubscription();
-  return subscription === null || subscription === undefined ? "off" : "on";
+  if (!subscription) return "off";
+  const { muteChildSessions } = await pushApi.config(subscription.endpoint);
+  return { status: "on", muteChildSessions };
 }
 
-async function subscribeAndReport(): Promise<void> {
+async function subscribeAndReport(muteChildSessions?: boolean): Promise<NotificationState> {
   const worker = await registration();
   await navigator.serviceWorker.ready;
   let subscription = await worker.pushManager.getSubscription();
   if (subscription === null) {
+    if (muteChildSessions !== undefined) return "off";
     const { publicKey } = await pushApi.config();
     subscription = await worker.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToBytes(publicKey),
     });
   }
-  await pushApi.subscribe(subscription.toJSON());
+  const saved = await pushApi.subscribe(subscription.toJSON(), muteChildSessions);
+  return { status: "on", muteChildSessions: saved.muteChildSessions };
 }
 
 export async function enableNotifications(): Promise<NotificationState> {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") return permission === "denied" ? "denied" : "off";
-  await subscribeAndReport();
-  return "on";
+  return subscribeAndReport();
+}
+
+export function setMuteChildSessions(muted: boolean): Promise<NotificationState> {
+  return subscribeAndReport(muted);
 }
 
 export async function disableNotifications(): Promise<NotificationState> {

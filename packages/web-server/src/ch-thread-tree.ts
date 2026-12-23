@@ -12,7 +12,7 @@ export const THREAD_TREE_ANCESTOR_LIMIT = 64;
 
 export class ChThreadTree {
   private parents: Record<string, string> = {};
-  constructor(private readonly host: ChHostClient) {}
+  constructor(private readonly host: Pick<ChHostClient, "request">) {}
 
   async refresh(): Promise<void> {
     this.parents = clientThreadTreeSchema.parse(

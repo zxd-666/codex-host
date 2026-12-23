@@ -591,6 +591,9 @@ export const en = {
   "notifications.enable": "Enable",
   "notifications.disable": "Turn off",
   "notifications.test": "Send test",
+  "notifications.muteChildren": "Mute child sessions",
+  "notifications.muteChildrenDescription":
+    "This also mutes approval requests and questions from child sessions.",
   "desktop.label": "Desktop screenshot",
   "desktop.primary": "Connected computer · Main display",
   "desktop.refresh": "Take another screenshot",
@@ -1239,6 +1242,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "notifications.enable": "开启",
   "notifications.disable": "关闭",
   "notifications.test": "发送测试",
+  "notifications.muteChildren": "子会话不通知",
+  "notifications.muteChildrenDescription": "子会话的审批和提问也不会提醒。",
   "desktop.label": "桌面截图",
   "desktop.primary": "当前连接的电脑 · 主屏",
   "desktop.refresh": "重新截图",

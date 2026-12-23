@@ -17,6 +17,7 @@ interface StoredSubscription {
   keys: { p256dh: string; auth: string };
   createdAt: number;
   userAgent?: string;
+  muteChildSessions?: boolean;
   /** Credential that created this subscription; absent when authentication was disabled. */
   owner?: string;
 }
@@ -58,6 +59,10 @@ export class PushNotifier {
     return this.subscriptions.length;
   }
 
+  get hasMutedChildSessions(): boolean {
+    return this.subscriptions.some((entry) => entry.muteChildSessions);
+  }
+
   private save(): void {
     this.data.writeJson(SUBSCRIPTIONS_FILE, this.subscriptions);
   }
@@ -81,9 +86,15 @@ export class PushNotifier {
   }
 
   register(rpc: RpcRegistry): void {
-    rpc.register("codexhost/pushConfig", () => ({
+    rpc.register("codexhost/pushConfig", (args, context) => ({
       publicKey: this.keys.publicKey,
       subscriptions: this.subscriptions.length,
+      muteChildSessions: this.subscriptions.some(
+        (entry) =>
+          entry.endpoint === args.endpoint &&
+          entry.owner === context.auth?.credential &&
+          entry.muteChildSessions,
+      ),
     }));
     rpc.register("codexhost/pushSubscribe", (args, context) => {
       const subscription = (args.subscription ??
@@ -100,18 +111,28 @@ export class PushNotifier {
           {},
         );
       }
-      this.subscriptions = this.subscriptions.filter(
-        (entry) => entry.endpoint !== subscription.endpoint,
+      // A browser may refresh the subscription while no page is open.
+      const previous = this.subscriptions.find(
+        (entry) =>
+          entry.endpoint === args.previousEndpoint && entry.owner === context.auth?.credential,
       );
-      this.subscriptions.push({
+      const current = this.subscriptions.find((entry) => entry.endpoint === subscription.endpoint);
+      const muteChildSessions =
+        typeof args.muteChildSessions === "boolean"
+          ? args.muteChildSessions
+          : (current ?? previous)?.muteChildSessions === true;
+      const next = this.subscriptions.filter((entry) => entry !== current && entry !== previous);
+      next.push({
         endpoint: subscription.endpoint,
         keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth },
         createdAt: Date.now(),
+        muteChildSessions,
         ...(typeof args.userAgent === "string" ? { userAgent: args.userAgent.slice(0, 200) } : {}),
         ...(context.auth === undefined ? {} : { owner: context.auth.credential }),
       });
-      this.save();
-      return { subscribed: true, subscriptions: this.subscriptions.length };
+      this.data.writeJson(SUBSCRIPTIONS_FILE, next);
+      this.subscriptions = next;
+      return { subscribed: true, subscriptions: next.length, muteChildSessions };
     });
     rpc.register("codexhost/pushUnsubscribe", (args) => {
       const endpoint = String(args.endpoint ?? "");
@@ -130,14 +151,15 @@ export class PushNotifier {
     });
   }
 
-  /** Deliver one message to every subscription; drops subscriptions the push service rejects as gone. */
-  async notify(message: PushMessage): Promise<number> {
+  /** Deliver one message to eligible subscriptions; drops subscriptions the push service rejects as gone. */
+  async notify(message: PushMessage, childSession = false): Promise<number> {
     if (this.subscriptions.length === 0) return 0;
     const payload = JSON.stringify(message);
     let sent = 0;
     const gone: string[] = [];
     await Promise.all(
       this.subscriptions.map(async (subscription) => {
+        if (childSession && subscription.muteChildSessions) return;
         try {
           // web-push's explicit proxy works even before Node's HTTPS environment-proxy support.
           const proxy =

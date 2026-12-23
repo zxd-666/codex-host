@@ -329,9 +329,14 @@ export const accessTokenApi = {
 };
 
 export const pushApi = {
-  config: () => call<{ publicKey: string; subscriptions: number }>("codexhost/pushConfig", {}),
-  subscribe: (subscription: PushSubscriptionJSON) =>
-    call<{ subscribed: boolean }>("codexhost/pushSubscribe", {
+  config: (endpoint?: string) =>
+    call<{ publicKey: string; subscriptions: number; muteChildSessions: boolean }>(
+      "codexhost/pushConfig",
+      { endpoint },
+    ),
+  subscribe: (subscription: PushSubscriptionJSON, muteChildSessions?: boolean) =>
+    call<{ subscribed: boolean; muteChildSessions: boolean }>("codexhost/pushSubscribe", {
+      muteChildSessions,
       subscription,
       userAgent: navigator.userAgent,
     }),
